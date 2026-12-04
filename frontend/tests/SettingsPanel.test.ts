@@ -284,6 +284,47 @@ describe("SettingsPanel", () => {
     wrapper.unmount();
   });
 
+  it("saves and clears regex aliases alongside literal aliases", async () => {
+    const wrapper = mount(SettingsPanel, {
+      props: { authenticated: true },
+      global: { stubs: { Teleport: true } },
+    });
+    const venue = configuration.venues[0];
+    const patterns = [String.raw`^\{ACL\}$`, " ACL$"];
+
+    await wrapper.get(".settings-trigger").trigger("click");
+    await flushPromises();
+    await wrapper.get('[role="tab"]:nth-child(2)').trigger("click");
+    await wrapper.get('textarea[name="regex_aliases"]').setValue(
+      patterns.join("\n\n"),
+    );
+    apiMocks.getApplicationConfiguration.mockResolvedValueOnce({
+      ...configuration,
+      venues: [
+        { ...venue, revision: 1, data: { ...venue.data, regex_aliases: patterns } },
+      ],
+    });
+    await wrapper.get("form.settings-editor").trigger("submit");
+    await flushPromises();
+    expect(apiMocks.updateVenue).toHaveBeenLastCalledWith(
+      expect.objectContaining({ key: venue.key, revision: 0 }),
+      { ...venue.data, regex_aliases: patterns },
+    );
+    const regexAliases = wrapper.get<HTMLTextAreaElement>(
+      'textarea[name="regex_aliases"]',
+    );
+    expect(regexAliases.element.value).toBe(patterns.join("\n"));
+
+    await regexAliases.setValue("");
+    await wrapper.get("form.settings-editor").trigger("submit");
+    await flushPromises();
+    expect(apiMocks.updateVenue).toHaveBeenLastCalledWith(
+      expect.objectContaining({ key: venue.key, revision: 1 }),
+      venue.data,
+    );
+    wrapper.unmount();
+  });
+
   it("confirms and deletes a custom export profile", async () => {
     const customProfile = {
       ...structuredClone(configuration.export_profiles[0]),

@@ -309,13 +309,9 @@ async function saveVenue() {
   }
 }
 
-function aliasesText(data: VenueData) {
-  return data.aliases.join("\n");
-}
-
-function updateAliases(event: Event) {
+function updateAliases(field: "aliases" | "regex_aliases", event: Event) {
   if (!venueDraft.value || !(event.target instanceof HTMLTextAreaElement)) return;
-  venueDraft.value.aliases = event.target.value.split("\n");
+  venueDraft.value[field] = event.target.value.split("\n");
 }
 
 function selectSection(section: "profiles" | "venues") {
@@ -456,13 +452,17 @@ function validConfigurationKey(
 }
 
 function normalizeVenueData(data: VenueData, key: string): VenueData {
-  return {
+  const normalized = {
     ...cloneData(data),
     id: key,
     full_name: data.full_name.trim(),
     short_name: data.short_name.trim(),
     aliases: data.aliases.map((alias) => alias.trim()).filter(Boolean),
   };
+  const patterns = data.regex_aliases?.filter((pattern) => pattern.trim());
+  if (patterns?.length) normalized.regex_aliases = patterns;
+  else delete normalized.regex_aliases;
+  return normalized;
 }
 
 function sameData(left: unknown, right: unknown): boolean {
@@ -1204,10 +1204,21 @@ defineExpose({ openSettings });
                 <label class="settings-field settings-field--wide">
                   <span>Aliases <small>One per line</small></span>
                   <textarea
-                    :value="aliasesText(venueDraft)"
+                    :value="venueDraft.aliases.join('\n')"
                     rows="7"
                     :disabled="isBusy"
-                    @input="updateAliases"
+                    @input="updateAliases('aliases', $event)"
+                  ></textarea>
+                </label>
+                <label class="settings-field settings-field--wide">
+                  <span>Regex aliases <small>One per line</small></span>
+                  <textarea
+                    name="regex_aliases"
+                    :value="(venueDraft.regex_aliases ?? []).join('\n')"
+                    rows="4"
+                    spellcheck="false"
+                    :disabled="isBusy"
+                    @input="updateAliases('regex_aliases', $event)"
                   ></textarea>
                 </label>
               </div>
