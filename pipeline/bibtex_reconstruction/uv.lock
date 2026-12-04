@@ -139,12 +139,12 @@ wheels = [
 
 [[package]]
 name = "bibmgr-native"
-version = "0.1.8"
+version = "0.1.9"
 source = { editable = "../../crates/bibmgr-python" }
 
 [[package]]
 name = "bibtex-reconstruction"
-version = "0.1.8"
+version = "0.1.9"
 source = { editable = "." }
 dependencies = [
     { name = "bibmgr-native" },
