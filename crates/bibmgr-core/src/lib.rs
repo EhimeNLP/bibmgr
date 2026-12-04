@@ -1167,7 +1167,7 @@ kind = "conference"
         )
         .unwrap();
         assert!(result.source.contains("booktitle = {ICCV}"));
-        assert!(result.warnings.is_empty());
+        assert_eq!(result.warnings, [] as [bibmgr_export::ExportWarning; 0]);
     }
 
     #[test]
