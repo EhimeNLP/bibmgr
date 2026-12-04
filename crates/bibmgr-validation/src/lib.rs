@@ -7,7 +7,7 @@ use bibmgr_model::{
 pub use bibmgr_semantics::VenueKind;
 use bibmgr_semantics::{is_raw_identifier_field, Bibliography, FieldValueResolver, WorkType};
 use bibmgr_syntax::{EntryNode, FieldNode, SyntaxDocument, ValueAtomKind, ValueExpression};
-use regex::Regex;
+use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::OnceLock;
@@ -467,6 +467,8 @@ pub enum ConfigurationError {
         first: String,
         second: String,
     },
+    #[error("invalid venue alias regular expression `{pattern}`: {message}")]
+    InvalidVenueAliasRegex { pattern: String, message: String },
     #[error("duplicate repository id `{0}`")]
     DuplicateRepositoryId(String),
     #[error("repository alias `{alias}` refers to both `{first}` and `{second}`")]
@@ -536,6 +538,46 @@ fn visit_profile(
     Ok(())
 }
 
+/// A compiled regular expression serialized as its original pattern.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct VenueAliasRegex(Regex);
+
+impl TryFrom<String> for VenueAliasRegex {
+    type Error = ConfigurationError;
+
+    fn try_from(pattern: String) -> Result<Self, Self::Error> {
+        if pattern.trim().is_empty() {
+            return Err(ConfigurationError::InvalidVenueAliasRegex {
+                pattern,
+                message: "the pattern cannot be empty".to_owned(),
+            });
+        }
+        RegexBuilder::new(&pattern)
+            .case_insensitive(true)
+            .build()
+            .map(Self)
+            .map_err(|error| ConfigurationError::InvalidVenueAliasRegex {
+                pattern,
+                message: error.to_string(),
+            })
+    }
+}
+
+impl From<VenueAliasRegex> for String {
+    fn from(pattern: VenueAliasRegex) -> Self {
+        pattern.0.as_str().to_owned()
+    }
+}
+
+impl PartialEq for VenueAliasRegex {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.as_str() == other.0.as_str()
+    }
+}
+
+impl Eq for VenueAliasRegex {}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VenueEntity {
@@ -544,6 +586,8 @@ pub struct VenueEntity {
     pub short_name: String,
     #[serde(default)]
     pub aliases: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub regex_aliases: Vec<VenueAliasRegex>,
     pub kind: VenueKind,
 }
 
@@ -572,6 +616,12 @@ impl VenueRegistry {
         validate_schema_version(&self.schema_version)?;
         let mut ids = BTreeSet::new();
         let mut names = BTreeMap::<String, String>::new();
+        let mut patterns = BTreeMap::<String, String>::new();
+        let conflict = |alias, first, second| ConfigurationError::VenueAliasConflict {
+            alias,
+            first,
+            second,
+        };
         for venue in &self.venues {
             let id = normalized_id(&venue.id)?;
             if !ids.insert(id.clone()) {
@@ -581,13 +631,15 @@ impl VenueRegistry {
                 .chain(std::iter::once(&venue.short_name))
                 .chain(&venue.aliases)
             {
-                register_venue_alias(&mut names, name, &id, |alias, first, second| {
-                    ConfigurationError::VenueAliasConflict {
-                        alias,
-                        first,
-                        second,
-                    }
-                })?;
+                register_venue_alias(&mut names, name, &id, conflict)?;
+            }
+            for pattern in &venue.regex_aliases {
+                register_normalized_alias(
+                    &mut patterns,
+                    pattern.0.as_str().to_owned(),
+                    &id,
+                    conflict,
+                )?;
             }
         }
         Ok(())
@@ -595,7 +647,10 @@ impl VenueRegistry {
 
     pub fn resolve(&self, name: &str) -> Option<&VenueEntity> {
         let normalized = normalize_venue_alias(name);
-        self.venues.iter().find(|venue| {
+        if normalized.is_empty() {
+            return None;
+        }
+        let literal = self.venues.iter().find(|venue| {
             normalize_venue_alias(&venue.id) == normalized
                 || normalize_venue_alias(&venue.full_name) == normalized
                 || normalize_venue_alias(&venue.short_name) == normalized
@@ -603,6 +658,16 @@ impl VenueRegistry {
                     .aliases
                     .iter()
                     .any(|alias| normalize_venue_alias(alias) == normalized)
+        });
+        literal.or_else(|| {
+            let mut matches = self.venues.iter().filter(|venue| {
+                venue
+                    .regex_aliases
+                    .iter()
+                    .any(|pattern| pattern.0.is_match(&normalized))
+            });
+            let venue = matches.next()?;
+            matches.next().is_none().then_some(venue)
         })
     }
 }
@@ -6065,6 +6130,56 @@ exclude = []
             arxiv.identifier_url("1706.03762").as_deref(),
             Some("https://arxiv.org/abs/1706.03762")
         );
+    }
+
+    #[test]
+    fn literal_venue_aliases_win_and_overlapping_regex_aliases_are_ambiguous() {
+        let mut registry = VenueRegistry::from_toml(
+            r#"
+schema_version = "1"
+[[venues]]
+id = "one"
+full_name = "First Conference"
+short_name = "FC"
+regex_aliases = ['^shared', 'workshop$']
+kind = "conference"
+[[venues]]
+id = "two"
+full_name = "Second Conference"
+short_name = "SC"
+aliases = ["Shared Symposium"]
+regex_aliases = ['venue$']
+kind = "conference"
+"#,
+        )
+        .unwrap();
+
+        assert_eq!(registry.resolve("Shared Symposium").unwrap().id, "two");
+        assert_eq!(registry.resolve("Shared Workshop").unwrap().id, "one");
+        assert_eq!(registry.resolve("Other Venue").unwrap().id, "two");
+        assert!(registry.resolve("Shared Venue").is_none());
+
+        registry.venues[1].regex_aliases = registry.venues[0].regex_aliases.clone();
+        assert!(matches!(
+            registry.validate(),
+            Err(ConfigurationError::VenueAliasConflict { .. })
+        ));
+    }
+
+    #[test]
+    fn venue_alias_regex_deserializes_and_serializes_the_original_pattern() {
+        let pattern = r"^\{ICCV\}$";
+        let json = serde_json::json!(pattern);
+        let regex: VenueAliasRegex = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(serde_json::to_value(regex).unwrap(), json);
+
+        for invalid in ["[", ""] {
+            let result = serde_json::from_value::<VenueAliasRegex>(serde_json::json!(invalid));
+            assert!(result
+                .unwrap_err()
+                .to_string()
+                .contains("invalid venue alias regular expression"));
+        }
     }
 
     #[test]

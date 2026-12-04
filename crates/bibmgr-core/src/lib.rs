@@ -1135,6 +1135,42 @@ mod tests {
     }
 
     #[test]
+    fn export_applies_regex_venue_alias_to_case_protected_bibtex() {
+        let registry = VenueRegistry::from_toml(
+            r#"
+schema_version = "1"
+[[venues]]
+id = "iccv"
+full_name = "International Conference on Computer Vision"
+short_name = "ICCV"
+aliases = ["IEEE International Conference on Computer Vision"]
+regex_aliases = ['^(?:\{IEEE\}|IEEE) (?:\{I\}|I)nternational (?:\{C\}|C)onference on (?:\{C\}|C)omputer (?:\{V\}|V)ision$']
+kind = "conference"
+"#,
+        )
+        .unwrap();
+        let source = r"
+@inproceedings{zhu-2015-bookcorpus,
+  title={Aligning Books and Movies},
+  author={Zhu, Yukun},
+  booktitle={2015 {IEEE} {I}nternational {C}onference on {C}omputer {V}ision},
+  year={2015},
+}
+";
+        let result = export_source_with_options(
+            source,
+            &ExportProfile::modern(),
+            &ExportSourceOptions {
+                venue_name_style: VenueNameStyle::Abbreviated,
+                venue_registry: Some(registry),
+            },
+        )
+        .unwrap();
+        assert!(result.source.contains("booktitle = {ICCV}"));
+        assert!(result.warnings.is_empty());
+    }
+
+    #[test]
     fn every_builtin_export_profile_case_protects_the_complete_title() {
         let source = "@article{k, author={Doe, Jane}, title={An LLM Study}, journal={Journal}, year={2026},}\n";
 

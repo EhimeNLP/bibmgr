@@ -64,6 +64,7 @@ export type VenueData = {
   full_name: string;
   short_name: string;
   aliases: string[];
+  regex_aliases?: string[];
   kind: VenueKind;
 };
 
